@@ -17,7 +17,9 @@
 package model
 
 import (
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/openziti/foundation/v2/errorz"
 	"github.com/openziti/ziti/v2/common/pb/edge_cmd_pb"
@@ -63,6 +65,10 @@ func (self *ExternalJwtSignerManager) Create(entity *ExternalJwtSigner, ctx *cha
 		return err
 	}
 
+	if err := validateAuthorizeParams(entity); err != nil {
+		return err
+	}
+
 	return DispatchCreate[*ExternalJwtSigner](self, entity, ctx)
 }
 
@@ -73,6 +79,10 @@ func (self *ExternalJwtSignerManager) ApplyCreate(cmd *command.CreateEntityComma
 
 func (self *ExternalJwtSignerManager) Update(entity *ExternalJwtSigner, checker fields.UpdatedFields, ctx *change.Context) error {
 	if err := self.validateJwksEndpoint(entity); err != nil {
+		return err
+	}
+
+	if err := validateAuthorizeParams(entity); err != nil {
 		return err
 	}
 
@@ -90,6 +100,32 @@ func (self *ExternalJwtSignerManager) validateJwksEndpoint(entity *ExternalJwtSi
 
 	if err := self.jwksFetchPolicy.ValidateEndpoint(*entity.JwksEndpoint); err != nil {
 		return apierror.NewBadRequestFieldError(*errorz.NewFieldError(err.Error(), db.FieldExternalJwtSignerJwksEndpoint, *entity.JwksEndpoint))
+	}
+
+	return nil
+}
+
+// reservedAuthorizeParams are the authorize request parameters the SDK sets itself, plus
+// parameters that can replace or redirect the whole request. None can be set through authorizeParams.
+var reservedAuthorizeParams = []string{
+	"client_id", "scope", "response_type", "redirect_uri", "code_challenge",
+	"code_challenge_method", "state", "audience", "request", "request_uri", "response_mode",
+}
+
+// validateAuthorizeParams rejects empty keys, reserved keys and keys or values with control characters.
+func validateAuthorizeParams(entity *ExternalJwtSigner) error {
+	for key, value := range entity.AuthorizeParams {
+		if strings.TrimSpace(key) == "" {
+			return apierror.NewBadRequestFieldError(*errorz.NewFieldError("authorizeParams keys must not be empty", db.FieldExternalJwtSignerAuthorizeParams, key))
+		}
+
+		if slices.Contains(reservedAuthorizeParams, strings.ToLower(strings.TrimSpace(key))) {
+			return apierror.NewBadRequestFieldError(*errorz.NewFieldError("authorizeParams must not set the reserved parameter "+key, db.FieldExternalJwtSignerAuthorizeParams, key))
+		}
+
+		if strings.IndexFunc(key, unicode.IsControl) >= 0 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return apierror.NewBadRequestFieldError(*errorz.NewFieldError("authorizeParams keys and values must not contain control characters", db.FieldExternalJwtSignerAuthorizeParams, key))
+		}
 	}
 
 	return nil
@@ -123,6 +159,7 @@ func (self *ExternalJwtSignerManager) Marshall(entity *ExternalJwtSigner) ([]byt
 		NotAfter:                      timestamppb.New(entity.NotAfter),
 		NotBefore:                     timestamppb.New(entity.NotBefore),
 		Scopes:                        entity.Scopes,
+		AuthorizeParams:               entity.AuthorizeParams,
 		ClientId:                      entity.ClientId,
 		TargetToken:                   entity.TargetToken,
 		EnrollNameClaimSelector:       entity.EnrollNameClaimselector,
@@ -166,6 +203,7 @@ func (self *ExternalJwtSignerManager) Unmarshall(bytes []byte) (*ExternalJwtSign
 		NotBefore:                     msg.NotBefore.AsTime(),
 		ClientId:                      msg.ClientId,
 		Scopes:                        msg.Scopes,
+		AuthorizeParams:               msg.AuthorizeParams,
 		TargetToken:                   msg.TargetToken,
 		EnrollNameClaimselector:       msg.EnrollNameClaimSelector,
 		EnrollAttributeClaimsSelector: msg.EnrollAttributeClaimsSelector,
